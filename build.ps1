@@ -36,6 +36,10 @@ Write-Host "Building x64 with MSVC $vcVersion and Windows SDK $version"
 if ($LASTEXITCODE -ne 0) { throw 'Tests compilation failed' }
 & (Join-Path $out 'tests.exe')
 if ($LASTEXITCODE -ne 0) { throw 'Guard lifecycle checks failed' }
+& $cl @common (Join-Path $root 'tests\options-tests.cpp') "/Fo$out\options-tests.obj" "/Fe$out\options-tests.exe" /link @libs
+if ($LASTEXITCODE -ne 0) { throw 'Session options compilation failed' }
+& (Join-Path $out 'options-tests.exe')
+if ($LASTEXITCODE -ne 0) { throw 'Session options checks failed' }
 if ($TestsOnly) { return }
 $release = (Get-Content -LiteralPath (Join-Path $root 'VERSION') -Raw).Trim()
 if ($release -notmatch '^(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){2}$' -or

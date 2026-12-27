@@ -18,7 +18,7 @@ $temporary = Join-Path $dist ('.' + [guid]::NewGuid().ToString('N') + '.zip')
 try {
     $zip = [IO.Compression.ZipFile]::Open($temporary, 'Create')
     try {
-        $manifest = foreach ($file in @('RebootGuard.exe','install.ps1','VERSION','README.md','assets/preview.png','docs/IMPLEMENTATION.md')) {
+        $manifest = foreach ($file in @('RebootGuard.exe','install.ps1','VERSION','README.md','README.en.md','assets/preview.png','assets/menu.png','docs/IMPLEMENTATION.md')) {
             $source = if ($file -eq 'RebootGuard.exe') { Join-Path $root 'build\RebootGuard.exe' } else { Join-Path $root $file }
             [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $source, "$name/$file")
             $hash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant()

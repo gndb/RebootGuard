@@ -14,7 +14,7 @@ if ([IO.File]::ReadAllText("$Archive.sha256") -cne "$zipHash  $name.zip`n") { th
 $exe = Join-Path $root 'build\RebootGuard.exe'
 $fileVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe).FileVersion
 if ($fileVersion -notin @($version, "$version.0")) { throw "EXE version '$fileVersion' does not match VERSION '$version'." }
-$files = @('RebootGuard.exe','install.ps1','VERSION','README.md','assets/preview.png','docs/IMPLEMENTATION.md')
+$files = @('RebootGuard.exe','install.ps1','VERSION','README.md','README.en.md','assets/preview.png','assets/menu.png','docs/IMPLEMENTATION.md')
 $zip = [IO.Compression.ZipFile]::OpenRead($Archive)
 try {
     if ($zip.Entries.Count -ne ($files.Count + 1)) { throw 'Unexpected ZIP entry count' }

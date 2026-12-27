@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #include "GuardState.h"
+#include "SessionOptions.h"
 #include "resources.h"
 #ifndef GUARD_TEST_INSTANCE
 #include "StartupLink.h"
@@ -13,6 +14,9 @@ static const wchar_t ClassName[] = L"RebootGuard.Minimal.2026.Test";
 static const wchar_t MutexName[] = L"Local\\RebootGuard.Minimal.2026.Test";
 static DWORD testPrivilegeError = ERROR_SUCCESS;
 static unsigned long testCancellationCalls = 0;
+static ULONGLONG testElapsed = 0;
+static bool testCancelOnce = false;
+static bool testResumeFailure = false;
 #else
 static const wchar_t ClassName[] = L"RebootGuard.Minimal.2026";
 static const wchar_t MutexName[] = L"Local\\RebootGuard.Minimal.2026";
@@ -21,13 +25,24 @@ static const wchar_t AppName[] = L"重启保护";
 static const UINT TrayMessage = WM_APP + 1;
 static const UINT ShowMenuMessage = WM_APP + 2;
 static const UINT EnableCommand = 1001, ReleaseCommand = 1002, ExitCommand = 1003;
-static const UINT_PTR PollTimer = 1, TrayRetryTimer = 2;
+static const UINT PauseCommand = 1005, AwakeCommand = 1006;
+static const UINT_PTR PollTimer = 1, TrayRetryTimer = 2, ResumeTimer = 3;
 static GuardState guard;
+static SessionOptions options;
+static DWORD resumeError = ERROR_SUCCESS;
 static NOTIFYICONDATAW tray = {};
 static UINT taskbarCreated;
 static bool trayPresent = false;
 static bool blockReasonRegistered = false;
 static HICON activeIcon, releasedIcon, errorIcon;
+
+static ULONGLONG Now() {
+#ifdef GUARD_TEST_INSTANCE
+    return GetTickCount64() + testElapsed;
+#else
+    return GetTickCount64();
+#endif
+}
 
 static void ErrorBox(HWND window, const wchar_t* action, DWORD error) {
     wchar_t message[256];
@@ -62,6 +77,7 @@ static unsigned long CancelPending() {
 #ifdef GUARD_TEST_INSTANCE
     // Native UI tests register a real block reason, but never cancel a system shutdown.
     ++testCancellationCalls;
+    if (testCancelOnce) { testCancelOnce = false; return ERROR_SUCCESS; }
     return ERROR_NO_SHUTDOWN_IN_PROGRESS;
 #else
     if (AbortSystemShutdownW(nullptr)) return ERROR_SUCCESS;
@@ -70,21 +86,26 @@ static unsigned long CancelPending() {
 }
 
 static void FormatFailure(wchar_t* message) {
+    if (resumeError) {
+        wsprintfW(message, L"恢复失败，到期后自动重试（错误 %lu）", resumeError);
+        return;
+    }
     wsprintfW(message, guard.polling ? L"倒计时取消异常（错误 %lu）" :
         L"仅尽力拦截普通关机、重启和注销，倒计时取消不可用（错误 %lu）", guard.error);
 }
 
 static void UpdateAppearance(HWND window) {
     wchar_t failure[128];
-    const wchar_t* title = !guard.enabled ? L"重启保护：已解除" :
+    const wchar_t* title = options.Paused() ? L"重启保护：已暂停（到时自动恢复）" :
+        !guard.enabled ? L"重启保护：已解除" :
         L"重启保护：已开启（尽力拦截）";
-    if (guard.error) {
+    if (guard.error || resumeError) {
         FormatFailure(failure);
         title = failure;
     }
     SetWindowTextW(window, title);
     lstrcpynW(tray.szTip, title, ARRAYSIZE(tray.szTip));
-    tray.hIcon = !guard.enabled ? releasedIcon : (guard.error ? errorIcon : activeIcon);
+    tray.hIcon = (guard.error || resumeError) ? errorIcon : (guard.enabled ? activeIcon : releasedIcon);
     tray.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
     if (trayPresent && !Shell_NotifyIconW(NIM_MODIFY, &tray)) {
         trayPresent = false;
@@ -104,26 +125,44 @@ static void AddTray(HWND window) {
 static void Poll(HWND window) {
     if (!guard.polling) return;
     DWORD previousError = guard.error;
+    unsigned long previousCount = guard.cancelled;
     guard.Tick(CancelPending);
+    if (guard.cancelled != previousCount) {
+        SYSTEMTIME localTime;
+        GetLocalTime(&localTime);
+        options.Record(localTime);
+    }
     if (!guard.polling) KillTimer(window, PollTimer);
     if (guard.error != previousError) UpdateAppearance(window);
 }
 
+static bool ActivationFailed(HWND window, const wchar_t* action, DWORD code) {
+    if (!code) code = ERROR_GEN_FAILURE;
+    if (!options.Paused()) ErrorBox(window, action, code);
+    else if (resumeError != code) {
+        // Keep the timer armed. Do not block unattended recovery with a modal dialog.
+        resumeError = code;
+        UpdateAppearance(window);
+    }
+    return false;
+}
+
 static bool SetProtection(HWND window, bool enabled) {
-    if (enabled == guard.enabled) return true;
+    if (enabled == guard.enabled && !options.Paused()) return true;
     if (enabled) {
-        if (!ShutdownBlockReasonCreate(window, L"后台计算正在运行。请先在“重启保护”托盘菜单解除保护。")) {
-            ErrorBox(window, L"无法注册关机拦截理由。", GetLastError());
-            return false;
-        }
+#ifdef GUARD_TEST_INSTANCE
+        if (testResumeFailure && options.Paused())
+            return ActivationFailed(window, L"Test failure", ERROR_BUSY);
+#endif
+        if (!ShutdownBlockReasonCreate(window, L"后台计算正在运行。请先在“重启保护”托盘菜单解除保护。"))
+            return ActivationFailed(window, L"无法注册关机拦截理由。", GetLastError());
         blockReasonRegistered = true;
         DWORD privilegeError = EnableShutdownPrivilege();
         if (!privilegeError && !SetTimer(window, PollTimer, 1000, nullptr)) {
             DWORD error = GetLastError();
             ShutdownBlockReasonDestroy(window);
             blockReasonRegistered = false;
-            ErrorBox(window, L"无法启动倒计时检查。", error);
-            return false;
+            return ActivationFailed(window, L"无法启动倒计时检查。", error);
         }
         guard.SetEnabled(true, privilegeError);
         if (guard.polling) Poll(window);
@@ -134,30 +173,78 @@ static bool SetProtection(HWND window, bool enabled) {
         if (blockReasonRegistered) ShutdownBlockReasonDestroy(window);
         blockReasonRegistered = false;
     }
+    if (options.Paused()) {
+        KillTimer(window, ResumeTimer);
+        options.ClearPause();
+        resumeError = ERROR_SUCCESS;
+    }
     UpdateAppearance(window);
     return true;
 }
 
+static void PauseProtection(HWND window) {
+    if (!guard.enabled) return;
+    // Keep the guard active if there is no way to resume it automatically.
+    if (!SetTimer(window, ResumeTimer, 1000, nullptr)) {
+        MessageBoxW(window, L"无法启动恢复计时器，保护仍然开启。", AppName, MB_OK | MB_ICONWARNING);
+        return;
+    }
+    SetProtection(window, false);
+    options.Pause(Now());
+    UpdateAppearance(window);
+}
+
+static void ResumeIfDue(HWND window) {
+    if (options.Due(Now())) SetProtection(window, true);
+}
+
+static void AppendHistory(HMENU menu) {
+    HMENU history = options.Count() ? CreatePopupMenu() : nullptr;
+    if (!history) {
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"取消记录（暂无）");
+        return;
+    }
+    for (unsigned i = 0; i < options.Count(); ++i) {
+        const SYSTEMTIME& t = options.Recent(i);
+        wchar_t stamp[48];
+        wsprintfW(stamp, L"%04u-%02u-%02u  %02u:%02u:%02u", t.wYear, t.wMonth, t.wDay,
+            t.wHour, t.wMinute, t.wSecond);
+        AppendMenuW(history, MF_STRING | MF_DISABLED, 0, stamp);
+    }
+    if (!AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(history), L"取消记录"))
+        DestroyMenu(history);
+}
+
 static void ShowMenu(HWND window) {
+    ResumeIfDue(window);
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
     wchar_t status[128];
-    if (guard.error) FormatFailure(status);
+    if (guard.error || resumeError) FormatFailure(status);
     else if (guard.enabled) wsprintfW(status, L"保护已开启 · 已取消 %lu 次倒计时", guard.cancelled);
+    else if (options.Paused()) {
+        unsigned left = options.SecondsLeft(Now());
+        wsprintfW(status, L"保护已暂停 · %u 分 %02u 秒后恢复", left / 60, left % 60);
+    }
     else lstrcpyW(status, L"保护已解除，可以手动重启");
     AppendMenuW(menu, MF_STRING | MF_DISABLED, 0, status);
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING | (guard.enabled ? MF_CHECKED : 0), EnableCommand, L"开启保护");
-    AppendMenuW(menu, MF_STRING | (!guard.enabled ? MF_CHECKED : 0), ReleaseCommand, L"解除保护（不重启）");
+    AppendMenuW(menu, MF_STRING | (guard.enabled ? 0 : MF_GRAYED) | (options.Paused() ? MF_CHECKED : 0),
+        PauseCommand, L"暂停保护 10 分钟");
+    AppendMenuW(menu, MF_STRING | (!guard.enabled && !options.Paused() ? MF_CHECKED : 0),
+        ReleaseCommand, L"解除保护（不重启）");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendHistory(menu);
+    AppendMenuW(menu, MF_STRING | (options.Awake() ? MF_CHECKED : 0), AwakeCommand, L"防止自动睡眠");
 #ifndef GUARD_TEST_INSTANCE
     constexpr UINT startupCommand = 1004;
     StartupLink::MenuEntry startup;
     HRESULT startupResult = startup.Read();
     AppendMenuW(menu, MF_STRING | (startup.checked ? MF_CHECKED : 0), startupCommand,
         SUCCEEDED(startupResult) ? L"登录时启动" : L"登录时启动（查看问题）");
-    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
 #endif
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, ExitCommand, L"退出并解除保护");
     POINT point;
     GetCursorPos(&point);
@@ -167,6 +254,11 @@ static void ShowMenu(HWND window) {
     PostMessageW(window, WM_NULL, 0, 0);
     DestroyMenu(menu);
 #ifndef GUARD_TEST_INSTANCE
+    if (choice == AwakeCommand) {
+        if (!options.SetAwake(!options.Awake(), SetThreadExecutionState))
+            MessageBoxW(window, L"无法切换防止自动睡眠，原设置不变。", AppName, MB_OK | MB_ICONWARNING);
+        return;
+    }
     // Require an actual menu selection. No startup mutation via WM_COMMAND.
     if (choice == startupCommand) {
         if (SUCCEEDED(startupResult))
@@ -185,6 +277,9 @@ static void ShowMenu(HWND window) {
 
 static void Cleanup(HWND window) {
     SetProtection(window, false);
+#ifndef GUARD_TEST_INSTANCE
+    options.SetAwake(false, SetThreadExecutionState);
+#endif
     KillTimer(window, TrayRetryTimer);
     if (trayPresent) Shell_NotifyIconW(NIM_DELETE, &tray);
     trayPresent = false;
@@ -200,17 +295,26 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPA
 #ifdef GUARD_TEST_INSTANCE
     case WM_APP + 100: return testCancellationCalls;
     case WM_APP + 101: testPrivilegeError = static_cast<DWORD>(wParam); return 0;
+    case WM_APP + 102: testElapsed += 600001; return 0;
+    case WM_APP + 103: testCancelOnce = true; Poll(window); return options.Count();
+    case WM_APP + 104: return options.Count();
+    case WM_APP + 105: testResumeFailure = wParam != 0; return 0;
 #endif
     case WM_QUERYENDSESSION:
         // Includes logoff. Forced/critical shutdown can override this veto.
-        return guard.BlocksSession() ? FALSE : TRUE;
+        // WM_QUERYENDSESSION may arrive before the first timer tick after expiry.
+        return (guard.BlocksSession() || options.Due(Now())) ? FALSE : TRUE;
     case WM_ENDSESSION:
         if (wParam) { Cleanup(window); PostQuitMessage(0); }
         return 0;
     case WM_TIMER:
         if (wParam == PollTimer) Poll(window);
         else if (wParam == TrayRetryTimer && !trayPresent) AddTray(window);
+        else if (wParam == ResumeTimer) ResumeIfDue(window);
         return 0;
+    case WM_POWERBROADCAST:
+        if (wParam == PBT_APMRESUMEAUTOMATIC) ResumeIfDue(window);
+        return TRUE;
     case TrayMessage:
         if (lParam == WM_RBUTTONUP || lParam == WM_LBUTTONUP) ShowMenu(window);
         return 0;
@@ -220,6 +324,7 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPA
     case WM_COMMAND:
         if (LOWORD(wParam) == EnableCommand) SetProtection(window, true);
         else if (LOWORD(wParam) == ReleaseCommand) SetProtection(window, false);
+        else if (LOWORD(wParam) == PauseCommand) PauseProtection(window);
         else if (LOWORD(wParam) == ExitCommand) DestroyWindow(window);
         return 0;
     case WM_CLOSE:

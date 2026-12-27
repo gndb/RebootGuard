@@ -50,6 +50,8 @@ static LRESULT SendLocal(HWND window, UINT message, WPARAM wParam = 0, LPARAM lP
 }
 
 static const UINT ReadCalls = WM_APP + 100, SetPrivilegeError = WM_APP + 101;
+static const UINT AdvancePause = WM_APP + 102, CancelOnce = WM_APP + 103, ReadHistory = WM_APP + 104;
+static const UINT FailResume = WM_APP + 105;
 
 static bool WaitForPoll(HWND window) {
     // Snapshot after synchronous activation so only a real timer tick can advance it.
@@ -126,8 +128,43 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(SendLocal(window, WM_QUERYENDSESSION, 0, ENDSESSION_LOGOFF) == FALSE);
     SendLocal(window, WM_ENDSESSION, FALSE);
     CHECK(SendLocal(window, WM_QUERYENDSESSION) == FALSE);
+    CHECK(SendLocal(window, ReadHistory) == 0);
+    for (int i = 1; i <= 7; ++i)
+        CHECK(SendLocal(window, CancelOnce) == (i < 5 ? i : 5));
+    SendLocal(window, WM_COMMAND, 1005);
+    CHECK(SendLocal(window, WM_QUERYENDSESSION) == TRUE);
+    LRESULT pausedCalls = SendLocal(window, ReadCalls);
+    SendLocal(window, WM_TIMER, 1);
+    SendLocal(window, WM_TIMER, 3);
+    CHECK(SendLocal(window, ReadCalls) == pausedCalls);
+    SendLocal(window, FailResume, TRUE);
+    SendLocal(window, AdvancePause);
+    CHECK(SendLocal(window, WM_QUERYENDSESSION) == FALSE);
+    SendLocal(window, WM_TIMER, 3);
+    wchar_t resumeStatus[128] = {};
+    CHECK(GetWindowTextW(window, resumeStatus, ARRAYSIZE(resumeStatus)) > 0);
+    CHECK(wcsstr(resumeStatus, L"自动重试") != nullptr);
+    CHECK(SendLocal(window, ReadCalls) == pausedCalls);
+    CHECK(SendLocal(window, WM_QUERYENDSESSION) == FALSE);
+    SendLocal(window, FailResume, FALSE);
+    SendLocal(window, WM_TIMER, 3);
+    CHECK(SendLocal(window, WM_QUERYENDSESSION) == FALSE);
+    CHECK(SendLocal(window, ReadCalls) > pausedCalls);
+    CHECK(SendLocal(window, ReadHistory) == 5);
+    SendLocal(window, WM_COMMAND, 1005);
+    pausedCalls = SendLocal(window, ReadCalls);
+    SendLocal(window, AdvancePause);
+    SendLocal(window, WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC);
+    CHECK(SendLocal(window, ReadCalls) > pausedCalls);
+    CHECK(SendLocal(window, WM_QUERYENDSESSION) == FALSE);
+    SendLocal(window, WM_COMMAND, 1005);
+    SendLocal(window, WM_COMMAND, 1001); // Early resume.
+    CHECK(SendLocal(window, WM_QUERYENDSESSION) == FALSE);
+    SendLocal(window, WM_COMMAND, 1005);
 
     SendLocal(window, WM_COMMAND, 1002); // Release, no reboot action.
+    SendLocal(window, AdvancePause);
+    SendLocal(window, WM_TIMER, 3); // Manual release must cancel automatic resume.
     CHECK(SendLocal(window, WM_QUERYENDSESSION) == TRUE);
     reasonSize = ARRAYSIZE(reason);
     CHECK(!ShutdownBlockReasonQuery(window, reason, &reasonSize));
