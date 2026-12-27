@@ -22,9 +22,9 @@ int main() {
     CHECK(guard.cancelled == 1);
     CHECK(guard.error == 0);
 
-    result = 5; // Permission failure must not be displayed as healthy cancellation.
+    result = 170; // A transient failure leaves polling active for recovery.
     guard.Tick(CancelPending);
-    CHECK(guard.error == 5);
+    CHECK(guard.error == 170 && guard.polling);
     CHECK(guard.cancelled == 1);
     result = 1116;
     guard.Tick(CancelPending);
@@ -39,11 +39,33 @@ int main() {
     CHECK(guard.cancelled == 1);
     CHECK(guard.error == 0);
 
+    guard.SetEnabled(true, 1300); // ERROR_NOT_ALL_ASSIGNED at startup.
+    CHECK(guard.BlocksSession() && !guard.polling);
+    guard.Tick(CancelPending);
+    CHECK(calls == before && guard.error == 1300);
+    guard.SetEnabled(false);
+    CHECK(!guard.BlocksSession() && !guard.polling && guard.error == 0);
+
     guard.SetEnabled(true);
     CHECK(guard.BlocksSession());
     guard.Tick(CancelPending);
     CHECK(calls == before + 1);
     CHECK(guard.cancelled == 2);
+
+    const unsigned long denied[] = {5, 1314};
+    for (unsigned long code : denied) {
+        result = code; // Lost permission during normal operation.
+        guard.Tick(CancelPending);
+        CHECK(guard.BlocksSession() && !guard.polling && guard.error == code);
+        before = calls;
+        guard.Tick(CancelPending);
+        CHECK(calls == before && guard.error == code);
+        guard.SetEnabled(false);
+        guard.SetEnabled(true);
+        result = 1116;
+        guard.Tick(CancelPending);
+        CHECK(calls == before + 1 && guard.polling && !guard.error);
+    }
     std::printf("Guard lifecycle checks: %s\n", failures ? "FAIL" : "PASS");
     return failures ? 1 : 0;
 }

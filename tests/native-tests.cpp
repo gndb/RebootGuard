@@ -49,9 +49,22 @@ static LRESULT SendLocal(HWND window, UINT message, WPARAM wParam = 0, LPARAM lP
     return static_cast<LRESULT>(result);
 }
 
+static const UINT ReadCalls = WM_APP + 100, SetPrivilegeError = WM_APP + 101;
+
+static bool WaitForPoll(HWND window) {
+    // Snapshot after synchronous activation so only a real timer tick can advance it.
+    LRESULT before = SendLocal(window, ReadCalls);
+    for (int attempt = 0; attempt < 50; ++attempt) {
+        Sleep(100);
+        if (!IsOwnedWindow(window)) return false;
+        if (SendLocal(window, ReadCalls) > before) return true;
+    }
+    return false;
+}
+
 int wmain(int argc, wchar_t** argv) {
     if (argc != 2) return 2;
-    std::puts("Native window/tray test: real shutdown-block reason registration; cancellation is stubbed. "
+    std::puts("Native window/tray test: real block reason and timer; privilege and cancellation are stubbed. "
         "No system shutdown, restart, or logoff is initiated.");
     // Test only our newly spawned instance. Never message another guard or HWND_BROADCAST.
     if (FindWindowW(L"RebootGuard.Minimal.2026.Test", nullptr)) {
@@ -106,6 +119,8 @@ int wmain(int argc, wchar_t** argv) {
     DWORD reasonSize = ARRAYSIZE(reason);
     CHECK(ShutdownBlockReasonQuery(window, reason, &reasonSize));
     CHECK(wcsstr(reason, L"后台计算") != nullptr);
+    CHECK(SendLocal(window, ReadCalls) >= 1);
+    CHECK(WaitForPoll(window));
     // Synthetic messages sent directly to this test HWND do not request a system shutdown.
     CHECK(SendLocal(window, WM_QUERYENDSESSION) == FALSE);
     CHECK(SendLocal(window, WM_QUERYENDSESSION, 0, ENDSESSION_LOGOFF) == FALSE);
@@ -116,10 +131,33 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(SendLocal(window, WM_QUERYENDSESSION) == TRUE);
     reasonSize = ARRAYSIZE(reason);
     CHECK(!ShutdownBlockReasonQuery(window, reason, &reasonSize));
+    LRESULT before = SendLocal(window, ReadCalls);
     SendLocal(window, WM_TIMER, 1); // Simulate an already queued timer after release.
+    Sleep(1250);
+    CHECK(SendLocal(window, ReadCalls) == before);
     CHECK(SendLocal(window, WM_QUERYENDSESSION) == TRUE);
+
+    SendLocal(window, SetPrivilegeError, ERROR_NOT_ALL_ASSIGNED);
     SendLocal(window, WM_COMMAND, 1001);
     CHECK(SendLocal(window, WM_QUERYENDSESSION) == FALSE);
+    reasonSize = ARRAYSIZE(reason);
+    CHECK(ShutdownBlockReasonQuery(window, reason, &reasonSize));
+    wchar_t status[128] = {};
+    CHECK(GetWindowTextW(window, status, ARRAYSIZE(status)) > 0);
+    CHECK(wcsstr(status, L"普通关机") && wcsstr(status, L"倒计时取消不可用") && wcsstr(status, L"1300"));
+    SendLocal(window, WM_TIMER, 1); // A stale timer must not bypass the degraded mode.
+    Sleep(1250);
+    CHECK(SendLocal(window, ReadCalls) == before);
+
+    SendLocal(window, WM_COMMAND, 1002);
+    CHECK(SendLocal(window, WM_QUERYENDSESSION) == TRUE);
+    SendLocal(window, SetPrivilegeError, ERROR_SUCCESS);
+    SendLocal(window, WM_COMMAND, 1001);
+    CHECK(SendLocal(window, WM_QUERYENDSESSION) == FALSE);
+    CHECK(GetWindowTextW(window, status, ARRAYSIZE(status)) > 0);
+    CHECK(wcsstr(status, L"已开启") != nullptr);
+    CHECK(SendLocal(window, ReadCalls) > before);
+    CHECK(WaitForPoll(window));
 
     NOTIFYICONDATAW icon = {};
     icon.cbSize = sizeof(icon);
@@ -149,7 +187,7 @@ int wmain(int argc, wchar_t** argv) {
     CHECK(exitCode == 0);
     CHECK(!IsWindow(window));
     child.Close();
-    std::printf("Native window/tray lifecycle (real block reason, stubbed cancellation): %s. "
+    std::printf("Native window/tray lifecycle (real block reason and timer, stubbed privilege and cancellation): %s. "
         "No system shutdown, restart, or logoff initiated.\n", failures ? "FAIL" : "PASS");
     return failures ? 1 : 0;
 }

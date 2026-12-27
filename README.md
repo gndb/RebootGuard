@@ -1,73 +1,60 @@
 # RebootGuard · 重启保护
 
-一个轻量的 Windows x64 托盘工具，在后台任务运行期间**尽力阻止关机、重启和注销**。使用 Win32 API 与 C++17 编写，单个 EXE 约 153 KiB，可直接运行。
+Windows x64 托盘工具。渲染、训练模型或运行长任务时，尽力拦截普通关机、重启和注销，并尝试取消尚在倒计时内的关机。程序本身不会发起重启。
 
-当前开发环境为 Windows 11 x64；Windows 10 尚未实机验证。
+**[下载 Windows x64 版](https://github.com/gndb/RebootGuard/releases/latest)** · [工作原理与验证范围](docs/IMPLEMENTATION.md) · [反馈问题](https://github.com/gndb/RebootGuard/issues/new/choose)
 
-程序每隔约 1 秒尝试取消尚在倒计时内的关机，并在收到正常的会话结束询问时返回阻止结果。它不区分请求来源，因此也会影响你主动发起的普通关机、重启和注销。
+> 保护只在程序开启、用户保持登录且电脑清醒时生效。强制重启、关键系统操作和极短倒计时仍可能中断任务。重要计算请定期保存进度。
 
-## 下载与使用
+## 直接运行
 
-从 [Releases 下载最新版本](https://github.com/gndb/RebootGuard/releases/latest)，解压后双击 `RebootGuard.exe`。启动后默认开启保护；单击或右键托盘图标可打开菜单。再次运行程序会打开已有实例的菜单。
+1. 在发布页的 **Assets** 中选 `RebootGuard-版本号-windows-x64.zip`。GitHub 自动生成的 `Source code` 包仅供编译。
+2. 解压到准备长期保留的目录，例如 `文档\RebootGuard`。双击 `RebootGuard.exe` 即可，无需安装脚本。图标可能收在任务栏的隐藏图标里。
+3. 点击盾牌查看状态。需要手动重启时，先选 **解除保护（不重启）**，再从 Windows 开始菜单重启。若继续计算，别忘了选 **开启保护**。
 
-| 托盘图标 | 状态 | 操作 |
-| --- | --- | --- |
-| 绿色暂停符号 | 已开启保护 | 后台尽力拦截 |
-| 灰色播放符号 | 已解除保护 | 可以自行关机或重启 |
-| 橙色感叹号 | 倒计时取消异常 | 打开菜单查看 Windows 错误码 |
+![左起绿色暂停、灰色播放和橙色感叹号，底部展示小尺寸托盘图标](assets/preview.png)
 
-![开启、解除、异常三种图标](assets/preview.png)
-
-需要重启时，先选择 **“解除保护（不重启）”** 或 **“退出并解除保护”**，再通过 Windows 正常重启。这两个菜单项都不会主动重启电脑。橙色状态表示倒计时取消发生错误，不代表其他拦截环节也已关闭。
-
-v1.0.0 发布 ZIP 包含 `RebootGuard.exe`、`install.ps1`、说明文档、图标预览及校验文件。可选运行安装脚本，将程序放入当前用户的 `%LOCALAPPDATA%\RebootGuard`，创建桌面和登录启动入口，并启动保护：
-
-```powershell
-.\install.ps1
-```
-
-安装脚本可使用发布包中同目录的 EXE，或源码构建生成的 EXE；已有安装不会被直接覆盖。便携运行无需安装。自动启动发生在用户登录后，不提供登录前的系统服务保护。
-
-**手动升级已有安装：** 下载并解压新版本，在托盘选择“退出并解除保护”，备份安装目录中的旧 EXE，再用新 EXE 替换同名文件并运行。现有快捷方式可继续使用；退出到重新启动之间保护暂停。卸载时先退出程序，再删除安装目录及桌面、当前用户“启动”文件夹内的“重启保护”快捷方式。
-
-## 适用范围
-
-- **只锁屏，仍保持登录且电脑处于唤醒状态：** 程序可以继续运行，不依赖鼠标、键盘活动。
-- **睡眠或休眠：** 程序不会持续执行；它不负责阻止睡眠。需要连续运行的任务应自行确认电源设置。
-- **注销完成、退出程序或进程被结束：** 保护结束。
-- **强制或关键关机、零或极短倒计时、系统崩溃、断电：** 无法保证拦截。约 1 秒的定时器也不是实时执行保证。
-
-RebootGuard 不修改 Windows 更新策略、系统服务或电源设置，不主动发起关机或重启。若需要“手动更新”，应根据自己的 Windows 版本和管理环境单独配置；安装本程序不等于配置了更新策略。参见 [Microsoft 的 Windows Update 设置说明](https://learn.microsoft.com/en-us/windows/deployment/update/waas-wu-settings#configure-automatic-updates)。
-
-## 从源码构建
-
-需要 Windows、PowerShell、Visual Studio 或 Build Tools 的 **C++ 桌面开发工具**，以及 Windows SDK。脚本通过 `vswhere` 和已安装的 SDK 自动定位工具链，构建 x64 程序。
-
-在仓库根目录运行：
-
-```powershell
-.\build.ps1                 # 运行单元测试并生成 build\RebootGuard.exe
-.\build.ps1 -TestsOnly      # 仅构建、运行状态逻辑单元测试
-.\build.ps1 -NativeTests    # 构建程序并运行单元测试、隔离的原生生命周期测试
-.\package.ps1              # 将已构建的 EXE 打包至 dist/，版本取自 VERSION
-```
-
-原生测试用替身取消接口和独立实例，不发起系统关机或重启。它仅向自己的隐藏顶层窗口发送合成消息，并验证真实的关机阻止理由注册与托盘生命周期。测试通过不表示已验证真实强制重启拦截或锁屏过夜运行；详见 [实现与验证边界](docs/IMPLEMENTATION.md)。
-
-## 仓库结构
-
-| 路径 | 用途 |
+| 托盘状态 | 含义与操作 |
 | --- | --- |
-| `src/` | Win32 程序、状态逻辑和图标资源定义 |
-| `tests/` | 状态单元测试、隔离原生测试 |
-| `assets/` | 内嵌图标 |
-| `scripts/` | 图标生成等辅助脚本 |
-| `docs/` | 实现说明 |
-| `build.ps1` | 定位工具链、构建和测试 |
-| `install.ps1` | 可选的当前用户安装 |
-| `package.ps1` | 生成发布包 |
-| `VERSION` | 发布版本号 |
+| 绿色暂停 | 保护已开启。菜单显示本次运行成功取消的倒计时次数。 |
+| 灰色播放 | 已解除。程序还在托盘里，可以随时重新开启。 |
+| 橙色感叹号 | 倒计时取消异常。打开菜单看错误码。若提示“倒计时取消不可用”，只保留普通会话拦截。 |
 
-## 许可
+程序不区分请求来自 Windows 更新、其他软件还是你本人。没有图标时，再双击一次 EXE。已有实例会打开菜单，尚未运行时则启动并默认开启保护。
 
-尚未指定开源许可。
+## 登录后自动启动
+
+**v1.1.0 起**，点击托盘盾牌，勾选 **登录时启动**。再次点击可取消。即使 PowerShell 提示 `running scripts is disabled`，也可使用这个选项。它只为当前 EXE 创建快捷方式，请先放好文件，之后保持路径不变。勾选表示快捷方式存在，Windows 启动应用设置仍可单独禁用它。
+
+**v1.0.0 用户**也能免脚本自启。复制固定位置的 EXE，按 `Win + R` 输入 `shell:startup` 并回车，在打开的文件夹里右键选“粘贴快捷方式”（可能在“显示更多选项”下）。只需一种自启方式，无需修改 PowerShell 执行策略。[微软启动应用说明](https://support.microsoft.com/zh-cn/windows/experience/startup-boot/configure-startup-applications-in-windows)
+
+- **锁屏或熄屏**　保持登录且机器没有睡眠时，程序可继续工作。睡眠、休眠期间不持续运行，注销后保护结束。
+- **退出与自启**　“退出并解除保护”只结束本次运行。想长期停用，先取消登录启动，再退出。程序没有登录前的系统服务。
+- **手动更新**　程序不改 Windows 更新策略、服务或电源设置。想单独控制更新的下载和安装，可参阅 [Windows Update 设置](https://learn.microsoft.com/en-us/windows/deployment/update/waas-wu-settings#configure-automatic-updates)。
+
+<details>
+<summary>可选安装脚本、升级与卸载</summary>
+
+如果希望固定安装到 `%LOCALAPPDATA%\RebootGuard` 并创建桌面和当前用户启动快捷方式，可在允许执行脚本的 PowerShell 中进入解压目录，运行 `.\install.ps1`。已有同名文件时脚本会停止。脚本最后尝试启动程序，请在托盘检查状态。若有便携版正在运行，请等任务结束再退出旧实例后安装。已经用托盘或手动方式设置自启时，无需再运行脚本。
+
+**升级**　等计算结束，选“退出并解除保护”，备份原 EXE，再把新 EXE 放到同一位置并双击。替换期间保护暂停。若要更换目录，先取消旧的自启。
+
+**卸载**　取消登录启动后退出，删除自己的 EXE 和桌面快捷方式。手动创建的启动快捷方式请在 `shell:startup` 中移除。若遇到同名冲突，先查看快捷方式属性，确认目标后再处理。
+
+</details>
+
+## 构建和验证
+
+使用 Windows x64、PowerShell、Visual Studio 2022 或 Build Tools 的“使用 C++ 的桌面开发”工作负载和 Windows SDK。无需第三方运行库。开发和交互测试环境为 Windows 11 x64，尚未在 Windows 10 上实测。
+
+```powershell
+.\build.ps1 -TestsOnly        # 仅运行状态逻辑测试
+.\build.ps1                   # 状态测试、编译单 EXE、临时目录快捷方式测试
+.\build.ps1 -NativeTests      # 额外检查真实窗口、托盘和定时器，需要交互桌面
+.\tests\install-tests.ps1     # 在临时目录检查安装、冲突、回滚和重试
+.\package.ps1 -NativeTests    # 重新构建并验证发布包，输出到 dist
+```
+
+程序位于 `src/`，测试位于 `tests/`。图标资源在 `assets/`，可通过 `scripts/make-icons.ps1` 重新生成。测试不会发起真实关机、重启或注销。[实现与测试细节](docs/IMPLEMENTATION.md)
+
+仓库目前未指定开源许可证。

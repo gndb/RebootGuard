@@ -29,7 +29,7 @@ $cl = Join-Path $vc 'bin\Hostx64\x64\cl.exe'
 $out = Join-Path $root 'build'
 New-Item -ItemType Directory -Path $out -Force | Out-Null
 $common = @('/nologo','/std:c++17','/utf-8','/W4','/WX','/O1','/MT','/EHsc',
-    "/I$root\src", "/I$vc\include", "/I$sdk\Include\$version\ucrt", "/I$sdk\Include\$version\shared", "/I$sdk\Include\$version\um")
+    "/I$root\src", "/I$vc\include", "/I$sdk\Include\$version\ucrt", "/I$sdk\Include\$version\shared", "/I$sdk\Include\$version\um", "/I$sdk\Include\$version\winrt")
 $libs = @("/LIBPATH:$vc\lib\x64", "/LIBPATH:$sdk\Lib\$version\ucrt\x64", "/LIBPATH:$sdk\Lib\$version\um\x64", '/OPT:REF','/OPT:ICF','/DYNAMICBASE','/NXCOMPAT')
 Write-Host "Building x64 with MSVC $vcVersion and Windows SDK $version"
 & $cl @common (Join-Path $root 'tests\tests.cpp') "/Fo$out\tests.obj" "/Fe$out\tests.exe" /link @libs
@@ -37,14 +37,28 @@ if ($LASTEXITCODE -ne 0) { throw 'Tests compilation failed' }
 & (Join-Path $out 'tests.exe')
 if ($LASTEXITCODE -ne 0) { throw 'Guard lifecycle checks failed' }
 if ($TestsOnly) { return }
+$release = (Get-Content -LiteralPath (Join-Path $root 'VERSION') -Raw).Trim()
+if ($release -notmatch '^(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){2}$' -or
+    (($release.Split('.') | ForEach-Object { [int]$_ }) -gt 65535)) {
+    throw 'VERSION must contain three decimal numbers in the range 0..65535.'
+}
+$header = @(
+    "#define GUARD_VERSION_NUM $($release.Replace('.',',')),0"
+    ('#define GUARD_VERSION_TEXT "' + $release + '\0"')
+)
+Set-Content -LiteralPath (Join-Path $out 'version.h') -Value $header -Encoding ASCII
 Push-Location $root
 try {
-    & "$sdk\bin\$version\x64\rc.exe" /nologo "/fo$out\resources.res" 'src\resources.rc'
+    & "$sdk\bin\$version\x64\rc.exe" /nologo /i "$out" "/fo$out\resources.res" 'src\resources.rc'
     if ($LASTEXITCODE -ne 0) { throw 'Icon resources compilation failed' }
 } finally { Pop-Location }
-& $cl @common /DUNICODE /D_UNICODE (Join-Path $root 'src\RebootGuard.cpp') "/Fo$out\RebootGuard.obj" "/Fe$out\RebootGuard.exe" /link @libs /SUBSYSTEM:WINDOWS (Join-Path $out 'resources.res') user32.lib shell32.lib advapi32.lib
+& $cl @common /DUNICODE /D_UNICODE (Join-Path $root 'src\RebootGuard.cpp') "/Fo$out\RebootGuard.obj" "/Fe$out\RebootGuard.exe" /link @libs /SUBSYSTEM:WINDOWS (Join-Path $out 'resources.res') user32.lib shell32.lib advapi32.lib ole32.lib uuid.lib shlwapi.lib
 if ($LASTEXITCODE -ne 0) { throw 'Application compilation failed' }
 Get-Item -LiteralPath (Join-Path $out 'RebootGuard.exe') | Select-Object Name,Length
+& $cl @common /DUNICODE /D_UNICODE /DGUARD_TEST_INSTANCE (Join-Path $root 'tests\startup-tests.cpp') "/Fo$out\startup-tests.obj" "/Fe$out\startup-tests.exe" /link @libs ole32.lib uuid.lib shlwapi.lib
+if ($LASTEXITCODE -ne 0) { throw 'Startup checks compilation failed' }
+& (Join-Path $out 'startup-tests.exe') (Join-Path $out "Shortcut test $([guid]::NewGuid())") (Join-Path $out 'RebootGuard.exe') (Join-Path $out 'tests.exe')
+if ($LASTEXITCODE -ne 0) { throw 'Startup shortcut checks failed' }
 if ($NativeTests) {
     # Isolated instance and a stubbed cancellation call; never initiates shutdown.
     & $cl @common /DUNICODE /D_UNICODE /DGUARD_TEST_INSTANCE (Join-Path $root 'src\RebootGuard.cpp') "/Fo$out\RebootGuard-test.obj" "/Fe$out\RebootGuard-test.exe" /link @libs /SUBSYSTEM:WINDOWS (Join-Path $out 'resources.res') user32.lib shell32.lib advapi32.lib

@@ -4,10 +4,15 @@
 #include <shellapi.h>
 #include "GuardState.h"
 #include "resources.h"
+#ifndef GUARD_TEST_INSTANCE
+#include "StartupLink.h"
+#endif
 
 #ifdef GUARD_TEST_INSTANCE
 static const wchar_t ClassName[] = L"RebootGuard.Minimal.2026.Test";
 static const wchar_t MutexName[] = L"Local\\RebootGuard.Minimal.2026.Test";
+static DWORD testPrivilegeError = ERROR_SUCCESS;
+static unsigned long testCancellationCalls = 0;
 #else
 static const wchar_t ClassName[] = L"RebootGuard.Minimal.2026";
 static const wchar_t MutexName[] = L"Local\\RebootGuard.Minimal.2026";
@@ -31,6 +36,9 @@ static void ErrorBox(HWND window, const wchar_t* action, DWORD error) {
 }
 
 static DWORD EnableShutdownPrivilege() {
+#ifdef GUARD_TEST_INSTANCE
+    return testPrivilegeError;
+#else
     HANDLE token = nullptr;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token))
         return GetLastError();
@@ -47,11 +55,13 @@ static DWORD EnableShutdownPrivilege() {
     DWORD error = GetLastError();
     CloseHandle(token);
     return adjusted ? error : (error ? error : ERROR_ACCESS_DENIED);
+#endif
 }
 
 static unsigned long CancelPending() {
 #ifdef GUARD_TEST_INSTANCE
     // Native UI tests register a real block reason, but never cancel a system shutdown.
+    ++testCancellationCalls;
     return ERROR_NO_SHUTDOWN_IN_PROGRESS;
 #else
     if (AbortSystemShutdownW(nullptr)) return ERROR_SUCCESS;
@@ -59,9 +69,19 @@ static unsigned long CancelPending() {
 #endif
 }
 
+static void FormatFailure(wchar_t* message) {
+    wsprintfW(message, guard.polling ? L"倒计时取消异常（错误 %lu）" :
+        L"仅尽力拦截普通关机、重启和注销，倒计时取消不可用（错误 %lu）", guard.error);
+}
+
 static void UpdateAppearance(HWND window) {
+    wchar_t failure[128];
     const wchar_t* title = !guard.enabled ? L"重启保护：已解除" :
-        (guard.error ? L"重启保护：倒计时取消异常" : L"重启保护：已开启（尽力拦截）");
+        L"重启保护：已开启（尽力拦截）";
+    if (guard.error) {
+        FormatFailure(failure);
+        title = failure;
+    }
     SetWindowTextW(window, title);
     lstrcpynW(tray.szTip, title, ARRAYSIZE(tray.szTip));
     tray.hIcon = !guard.enabled ? releasedIcon : (guard.error ? errorIcon : activeIcon);
@@ -82,8 +102,10 @@ static void AddTray(HWND window) {
 }
 
 static void Poll(HWND window) {
+    if (!guard.polling) return;
     DWORD previousError = guard.error;
     guard.Tick(CancelPending);
+    if (!guard.polling) KillTimer(window, PollTimer);
     if (guard.error != previousError) UpdateAppearance(window);
 }
 
@@ -95,15 +117,16 @@ static bool SetProtection(HWND window, bool enabled) {
             return false;
         }
         blockReasonRegistered = true;
-        if (!SetTimer(window, PollTimer, 1000, nullptr)) {
+        DWORD privilegeError = EnableShutdownPrivilege();
+        if (!privilegeError && !SetTimer(window, PollTimer, 1000, nullptr)) {
             DWORD error = GetLastError();
             ShutdownBlockReasonDestroy(window);
             blockReasonRegistered = false;
             ErrorBox(window, L"无法启动倒计时检查。", error);
             return false;
         }
-        guard.SetEnabled(true);
-        Poll(window);
+        guard.SetEnabled(true, privilegeError);
+        if (guard.polling) Poll(window);
     } else {
         // KillTimer does not discard already queued WM_TIMER messages.
         guard.SetEnabled(false);
@@ -119,7 +142,7 @@ static void ShowMenu(HWND window) {
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
     wchar_t status[128];
-    if (guard.error) wsprintfW(status, L"倒计时取消异常：错误 %lu", guard.error);
+    if (guard.error) FormatFailure(status);
     else if (guard.enabled) wsprintfW(status, L"保护已开启 · 已取消 %lu 次倒计时", guard.cancelled);
     else lstrcpyW(status, L"保护已解除，可以手动重启");
     AppendMenuW(menu, MF_STRING | MF_DISABLED, 0, status);
@@ -127,6 +150,14 @@ static void ShowMenu(HWND window) {
     AppendMenuW(menu, MF_STRING | (guard.enabled ? MF_CHECKED : 0), EnableCommand, L"开启保护");
     AppendMenuW(menu, MF_STRING | (!guard.enabled ? MF_CHECKED : 0), ReleaseCommand, L"解除保护（不重启）");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+#ifndef GUARD_TEST_INSTANCE
+    constexpr UINT startupCommand = 1004;
+    StartupLink::MenuEntry startup;
+    HRESULT startupResult = startup.Read();
+    AppendMenuW(menu, MF_STRING | (startup.checked ? MF_CHECKED : 0), startupCommand,
+        SUCCEEDED(startupResult) ? L"登录时启动" : L"登录时启动（查看问题）");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+#endif
     AppendMenuW(menu, MF_STRING, ExitCommand, L"退出并解除保护");
     POINT point;
     GetCursorPos(&point);
@@ -135,6 +166,20 @@ static void ShowMenu(HWND window) {
         point.x, point.y, 0, window, nullptr));
     PostMessageW(window, WM_NULL, 0, 0);
     DestroyMenu(menu);
+#ifndef GUARD_TEST_INSTANCE
+    // Require an actual menu selection. No startup mutation via WM_COMMAND.
+    if (choice == startupCommand) {
+        if (SUCCEEDED(startupResult))
+            startupResult = StartupLink::Set(startup.path, startup.exe, !startup.checked);
+        if (FAILED(startupResult)) {
+            wchar_t message[256];
+            wsprintfW(message, L"无法设置登录启动（0x%08lX）。\n请打开 shell:startup 检查同名快捷方式和路径。"
+                L"\n当前保护状态不变。", static_cast<DWORD>(startupResult));
+            MessageBoxW(window, message, AppName, MB_OK | MB_ICONWARNING);
+        }
+        return;
+    }
+#endif
     if (choice) SendMessageW(window, WM_COMMAND, choice, 0);
 }
 
@@ -152,6 +197,10 @@ static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPA
         return 0;
     }
     switch (message) {
+#ifdef GUARD_TEST_INSTANCE
+    case WM_APP + 100: return testCancellationCalls;
+    case WM_APP + 101: testPrivilegeError = static_cast<DWORD>(wParam); return 0;
+#endif
     case WM_QUERYENDSESSION:
         // Includes logoff. Forced/critical shutdown can override this veto.
         return guard.BlocksSession() ? FALSE : TRUE;
@@ -198,12 +247,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         CloseHandle(mutex);
         return 0;
     }
-    DWORD error = EnableShutdownPrivilege();
-    if (error) {
-        ErrorBox(nullptr, L"无法启用取消关机权限。请尝试以管理员身份运行。", error);
-        CloseHandle(mutex);
-        return 1;
-    }
     if (!SetProcessShutdownParameters(0x3FF, 0)) {
         ErrorBox(nullptr, L"无法设置提前接收关机通知。", GetLastError());
         CloseHandle(mutex);
@@ -222,11 +265,19 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     windowClass.hInstance = instance;
     windowClass.hIcon = activeIcon;
     windowClass.lpszClassName = ClassName;
-    if (!RegisterClassW(&windowClass)) { CloseHandle(mutex); return 1; }
+    if (!RegisterClassW(&windowClass)) {
+        ErrorBox(nullptr, L"无法注册保护窗口类。", GetLastError());
+        CloseHandle(mutex);
+        return 1;
+    }
     // A hidden top-level window receives session broadcasts; HWND_MESSAGE does not.
     HWND window = CreateWindowExW(0, ClassName, AppName, WS_OVERLAPPED,
         0, 0, 0, 0, nullptr, nullptr, instance, nullptr);
-    if (!window) { CloseHandle(mutex); return 1; }
+    if (!window) {
+        ErrorBox(nullptr, L"无法创建保护窗口。", GetLastError());
+        CloseHandle(mutex);
+        return 1;
+    }
     taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
     // Preserve Explorer recovery and the desktop relaunch menu if run elevated.
     // Do not admit WM_COMMAND: lower-integrity callers can only display the menu.

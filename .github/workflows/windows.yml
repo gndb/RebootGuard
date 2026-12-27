@@ -1,0 +1,27 @@
+name: Windows x64
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build, test and verify the Windows package
+        shell: pwsh
+        run: .\package.ps1
+      - name: Verify package under Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          .\tests\package-tests.ps1
+          .\tests\install-tests.ps1

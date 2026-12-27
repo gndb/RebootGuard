@@ -1,4 +1,28 @@
 #include "resources.h"
+#include "version.h"
 IDI_GUARD_ACTIVE ICON "assets/active.ico"
 IDI_GUARD_RELEASED ICON "assets/released.ico"
 IDI_GUARD_ERROR ICON "assets/error.ico"
+
+1 VERSIONINFO
+FILEVERSION GUARD_VERSION_NUM
+PRODUCTVERSION GUARD_VERSION_NUM
+FILEOS 0x40004L
+FILETYPE 0x1L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "RebootGuard for Windows\0"
+            VALUE "FileVersion", GUARD_VERSION_TEXT
+            VALUE "OriginalFilename", "RebootGuard.exe\0"
+            VALUE "ProductName", "RebootGuard\0"
+            VALUE "ProductVersion", GUARD_VERSION_TEXT
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
