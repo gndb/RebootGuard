@@ -27,9 +27,11 @@ try {
 
     $installed = Install-RebootGuardFiles $source $app $desk $startup
     if ($installed -ne $exe -or (Get-FileHash -LiteralPath $exe).Hash -ne (Get-FileHash -LiteralPath $source).Hash) { throw 'Copy check failed' }
-    $shell = New-Object -ComObject WScript.Shell
+    $inspect = Join-Path $root 'build\startup-tests.exe'
     foreach ($file in @($desktopLink, $startupLink)) {
-        if ($shell.CreateShortcut($file).TargetPath -ne $exe) { throw 'Unexpected link target' }
+        if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw 'Installed shortcut missing' }
+        & $inspect --inspect $file $exe
+        if ($LASTEXITCODE -ne 0) { throw 'Shortcut does not match the installed EXE and description' }
     }
     Write-Host 'Isolated install, conflict, rollback and retry: PASS'
 } finally {

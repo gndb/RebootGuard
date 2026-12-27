@@ -42,6 +42,18 @@ static int CheckLinks(const wchar_t* path, const wchar_t* exe, const wchar_t* ot
 
 int wmain(int argc, wchar_t** argv) {
     CHECK(argc == 4);
+    // Read the installer output through the same Unicode API used by the tray.
+    if (wcscmp(argv[1], L"--inspect") == 0) {
+        CHECK(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)));
+        bool enabled = false;
+        HRESULT result = StartupLink::Inspect(argv[2], argv[3], enabled);
+        CoUninitialize();
+        if (result != S_OK || !enabled) {
+            std::printf("Installer shortcut was not recognized (0x%08lX)\n", static_cast<DWORD>(result));
+            return 1;
+        }
+        return 0;
+    }
     wchar_t path[MAX_PATH] = {};
     CHECK(swprintf_s(path, L"%s\\重启保护.lnk", argv[1]) > 0);
     CHECK(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)));
