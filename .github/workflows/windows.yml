@@ -19,7 +19,9 @@ jobs:
           persist-credentials: false
       - name: Build, test and verify the Windows package
         shell: pwsh
-        run: .\package.ps1
+        run: |
+          .\package.ps1
+          .\tests\install-tests.ps1
       - name: Verify package under Windows PowerShell 5.1
         shell: powershell
         run: |

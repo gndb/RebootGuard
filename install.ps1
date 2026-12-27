@@ -23,7 +23,8 @@ function Install-RebootGuardFiles($Source, $AppDir, $DesktopDir, $StartupDir) {
                 $link.TargetPath = $installed
                 $link.WorkingDirectory = $AppDir
                 $link.IconLocation = "$installed,0"
-                $link.Description = '重启保护，点击托盘图标可解除保护'
+                # Use a locale-independent marker for the WScript.Shell installer.
+                $link.Description = 'RebootGuard - Manage restart protection from the tray'
                 $link.Save()
                 if ($shell.CreateShortcut($tmp).TargetPath -ne $installed) { throw 'Shortcut verification failed' }
                 $linkHash = (Get-FileHash -LiteralPath $tmp).Hash

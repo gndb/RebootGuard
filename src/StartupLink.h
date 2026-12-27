@@ -10,6 +10,8 @@ namespace StartupLink {
 using Microsoft::WRL::ComPtr;
 inline constexpr wchar_t description[] = L"重启保护，点击托盘图标可解除保护";
 inline constexpr wchar_t legacyDescription[] = L"重启保护：托盘菜单可解除保护；不会主动重启电脑";
+// WScript.Shell can lose non-ASCII descriptions on non-Chinese Windows installations.
+inline constexpr wchar_t installerDescription[] = L"RebootGuard - Manage restart protection from the tray";
 
 inline HRESULT CheckTarget(HANDLE handle, const wchar_t* exe) {
     BY_HANDLE_FILE_INFORMATION info = {};
@@ -36,8 +38,15 @@ inline HRESULT CheckTarget(HANDLE handle, const wchar_t* exe) {
     if (SUCCEEDED(hr)) hr = link->GetDescription(text, ARRAYSIZE(text));
     if (SUCCEEDED(hr)) hr = link->GetHotkey(&hotkey);
     if (FAILED(hr)) return hr;
-    if (args[0] || hotkey || (wcscmp(text, description) && wcscmp(text, legacyDescription)) ||
-        CompareStringOrdinal(target, -1, exe, -1, TRUE) != CSTR_EQUAL)
+    const bool known = !wcscmp(text, description) || !wcscmp(text, legacyDescription) ||
+        !wcscmp(text, installerDescription);
+    const bool samePath = CompareStringOrdinal(target, -1, exe, -1, TRUE) == CSTR_EQUAL;
+#ifdef GUARD_TEST_INSTANCE
+    if (!known || !samePath || args[0] || hotkey)
+        std::printf("Shortcut mismatch: path=%d, description=%d, arguments=%d, hotkey=%d\n",
+            !samePath, !known, !!args[0], !!hotkey);
+#endif
+    if (args[0] || hotkey || !known || !samePath)
         return HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS);
     return S_OK;
 }
